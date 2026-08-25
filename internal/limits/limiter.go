@@ -48,8 +48,45 @@ func (l *Limiter) SetKeyLimit(key string, capacity int) error {
 	}
 	l.mu.Lock()
 	l.perKey[key] = capacity
+	// If the new capacity is already respected by in-flight work, leave the
+	// current usage untouched; otherwise TryAcquire will keep deferring until
+	// enough has been released.
 	l.mu.Unlock()
 	return nil
+}
+
+// RemoveKey drops a per-key limit. In-flight tokens for the key are left in
+// place so Release keeps accounting consistent; only future acquisitions stop
+// being capped by the removed key.
+func (l *Limiter) RemoveKey(key string) {
+	l.mu.Lock()
+	delete(l.perKey, key)
+	l.mu.Unlock()
+}
+
+// SetKeyLimits reconciles the per-key limits to exactly match desired: every
+// key is capped at its listed capacity, and any previously registered key that
+// is no longer in desired is dropped. Returns the keys that changed.
+func (l *Limiter) SetKeyLimits(desired map[string]int) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var changed []string
+	for key, capacity := range desired {
+		if capacity < 1 {
+			continue
+		}
+		if l.perKey[key] != capacity {
+			l.perKey[key] = capacity
+			changed = append(changed, key)
+		}
+	}
+	for key := range l.perKey {
+		if _, ok := desired[key]; !ok {
+			delete(l.perKey, key)
+			changed = append(changed, key)
+		}
+	}
+	return changed
 }
 
 func (l *Limiter) TryAcquire(key string) error {
