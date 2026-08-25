@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relaycore Console</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <span class="product">Relaycore</span>
+      <span class="subtitle">Delivery operations</span>
+    </div>
+    <div class="health"><span id="health-dot"></span><span id="health-text">Connecting</span></div>
+  </header>
+  <main>
+    <section class="summary" aria-label="System summary">
+      <div><span>Queue</span><strong id="queue-depth">-</strong></div>
+      <div><span>Endpoints</span><strong id="endpoint-count">-</strong></div>
+      <div><span>Succeeded</span><strong id="succeeded-count">-</strong></div>
+      <div><span>Failed</span><strong id="failed-count">-</strong></div>
+      <div><span>In flight</span><strong id="inflight-count">-</strong></div>
+    </section>
+    <div class="workspace">
+      <section class="panel deliveries">
+        <div class="panel-head">
+          <div><h1>Recent deliveries</h1><p>Live endpoint outcomes and retry activity</p></div>
+          <div class="filters">
+            <select id="state-filter" aria-label="Delivery state">
+              <option value="">All states</option><option value="queued">Queued</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option><option value="discarded">Discarded</option>
+            </select>
+            <button id="refresh" type="button" title="Refresh data">Refresh</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Delivery</th><th>Endpoint</th><th>State</th><th>Attempts</th><th>Updated</th></tr></thead>
+            <tbody id="delivery-rows"><tr><td colspan="5" class="empty">Loading deliveries</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <aside class="side">
+        <section class="panel endpoints">
+          <div class="panel-head"><div><h2>Endpoints</h2><p>Active routing targets</p></div></div>
+          <div id="endpoint-list" class="endpoint-list"></div>
+        </section>
+        <section class="panel activity">
+          <div class="panel-head"><div><h2>Activity</h2><p>Latest engine decisions</p></div></div>
+          <div id="log-list" class="log-list"></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
