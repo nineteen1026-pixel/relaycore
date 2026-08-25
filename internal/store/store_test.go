@@ -43,3 +43,32 @@ func TestMessageCopies(t *testing.T) {
 		t.Fatal("message map leaked")
 	}
 }
+
+func TestDeleteMessageGatedByDeliveries(t *testing.T) {
+	s := New(4)
+	now := time.Now()
+	s.SaveMessage(model.Message{ID: "m"})
+	if err := s.Save(model.Delivery{ID: "d1", MessageID: "m", EndpointID: "e", State: model.DeliveryQueued, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The message cannot be dropped while a delivery still references it.
+	if s.DeleteMessage("m") {
+		t.Fatal("DeleteMessage succeeded while a delivery still referenced it")
+	}
+	if _, ok := s.Message("m"); !ok {
+		t.Fatal("message was removed while still referenced")
+	}
+
+	// Removing the last referencing delivery drops the message too (the store
+	// cascades), and the explicit DeleteMessage call is an idempotent no-op.
+	if !s.Delete("d1") {
+		t.Fatal("Delete(d1) reported failure")
+	}
+	if s.DeleteMessage("m") {
+		t.Fatal("DeleteMessage reported success for an already-absent message")
+	}
+	if _, ok := s.Message("m"); ok {
+		t.Fatal("message survived after all deliveries were removed")
+	}
+}

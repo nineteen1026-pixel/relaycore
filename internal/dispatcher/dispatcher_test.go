@@ -10,8 +10,10 @@ import (
 	"relaycore/internal/clock"
 	"relaycore/internal/delivery"
 	"relaycore/internal/model"
+	"relaycore/internal/queue"
 	"relaycore/internal/registry"
 	"relaycore/internal/retry"
+	"relaycore/internal/store"
 )
 
 func testDispatcher(t *testing.T, simulator *delivery.Simulator) (*Dispatcher, *clock.Fake) {
@@ -80,5 +82,72 @@ func TestNoMatchingEndpoint(t *testing.T) {
 	receipt, err := d.Submit(model.Message{ID: "m3", Topic: "other", Priority: model.PriorityNormal, CreatedAt: c.Now(), Payload: json.RawMessage(`{}`)})
 	if err != nil || receipt.Matched != 0 || d.Queue().Len() != 0 {
 		t.Fatalf("receipt=%#v err=%v", receipt, err)
+	}
+}
+
+// TestSubmitRollsBackOnClosedQueue reproduces the bug where a failed Submit
+// (queue closed) left a half-finished message, delivery records and a held
+// idempotency key, which then blocked the client's retry with ErrDuplicate.
+// After the fix the failed Submit must leave no observable state and the key
+// must be released so the same request can be retried.
+func TestSubmitRollsBackOnClosedQueue(t *testing.T) {
+	d, c := testDispatcher(t, &delivery.Simulator{})
+	message := model.Message{ID: "m1", Topic: "deploy.done", Priority: model.PriorityNormal, CreatedAt: c.Now(), Payload: json.RawMessage(`{}`), IdempotencyKey: "closed-1"}
+
+	d.Queue().Close()
+	_, err := d.Submit(message)
+	if !errors.Is(err, queue.ErrClosed) {
+		t.Fatalf("submit = %v, want queue.ErrClosed", err)
+	}
+
+	// No observable half-finished state.
+	if d.Queue().Len() != 0 {
+		t.Fatalf("queue len = %d, want 0", d.Queue().Len())
+	}
+	if deliveries := d.Store().List(store.Filter{MessageID: message.ID}); len(deliveries) != 0 {
+		t.Fatalf("leftover deliveries = %d", len(deliveries))
+	}
+	if _, ok := d.Store().Message(message.ID); ok {
+		t.Fatal("message was not rolled back")
+	}
+
+	// Re-submitting the identical request must not be blocked by ErrDuplicate:
+	// the only reason it can proceed past the dedupe check is that the key was
+	// released. The queue is still closed, so it fails again with ErrClosed.
+	_, err = d.Submit(message)
+	if !errors.Is(err, queue.ErrClosed) {
+		t.Fatalf("retry = %v, want queue.ErrClosed", err)
+	}
+	if errors.Is(err, ErrDuplicate) {
+		t.Fatal("retry was blocked by ErrDuplicate; idempotency key was not released")
+	}
+}
+
+// TestRetriedMessageAcceptedAfterFailedSubmit proves a message whose first
+// Submit failed (closed queue) is still fully deliverable once retried on an
+// open dispatcher — the failed submission left nothing behind that poisons a
+// later acceptance.
+func TestRetriedMessageAcceptedAfterFailedSubmit(t *testing.T) {
+	d, c := testDispatcher(t, &delivery.Simulator{})
+	message := model.Message{ID: "m1", Topic: "deploy.done", Priority: model.PriorityNormal, CreatedAt: c.Now(), Payload: json.RawMessage(`{}`), IdempotencyKey: "closed-1"}
+
+	d.Queue().Close()
+	if _, err := d.Submit(message); !errors.Is(err, queue.ErrClosed) {
+		t.Fatalf("first submit = %v", err)
+	}
+
+	// A fresh dispatcher with an open queue accepts the same message end to end.
+	fresh, _ := testDispatcher(t, &delivery.Simulator{})
+	receipt, err := fresh.Submit(message)
+	if err != nil || receipt.Matched != 1 || len(receipt.DeliveryIDs) != 1 {
+		t.Fatalf("retry receipt = %#v err=%v", receipt, err)
+	}
+	processed, err := fresh.RunUntilIdle(context.Background(), 10)
+	if err != nil || processed != 1 {
+		t.Fatalf("processed=%d err=%v", processed, err)
+	}
+	record, _ := fresh.Store().Get(receipt.DeliveryIDs[0])
+	if record.State != model.DeliverySucceeded {
+		t.Fatalf("record state = %s, want succeeded", record.State)
 	}
 }

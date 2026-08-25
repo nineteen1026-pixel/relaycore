@@ -128,6 +128,7 @@ func (d *Dispatcher) Submit(message model.Message) (Receipt, error) {
 		deliveryID := d.id.Next()
 		record := model.Delivery{ID: deliveryID, MessageID: message.ID, EndpointID: endpoint.ID, State: model.DeliveryQueued, CreatedAt: now, UpdatedAt: now}
 		if err := d.store.Save(record); err != nil {
+			d.abortSubmit(message, receipt.DeliveryIDs, deliveryID)
 			return Receipt{}, err
 		}
 		ready := message.DeliverAfter
@@ -135,6 +136,7 @@ func (d *Dispatcher) Submit(message model.Message) (Receipt, error) {
 			ready = now
 		}
 		if err := d.queue.Push(queue.Item{Message: message, EndpointID: endpoint.ID, DeliveryID: deliveryID, ReadyAt: ready}); err != nil {
+			d.abortSubmit(message, receipt.DeliveryIDs, deliveryID)
 			return Receipt{}, err
 		}
 		receipt.DeliveryIDs = append(receipt.DeliveryIDs, deliveryID)
@@ -333,6 +335,30 @@ func (d *Dispatcher) discard(item queue.Item, reason string) error {
 func (d *Dispatcher) finishEvent(item queue.Item, state string) {
 	d.events.Publish(event.Event{Kind: event.DeliveryFinished, MessageID: item.Message.ID, DeliveryID: item.DeliveryID, Fields: map[string]string{"state": state}})
 	d.logs.Append(logbuf.Entry{Level: logbuf.Info, Message: "delivery " + state, DeliveryID: item.DeliveryID, EndpointID: item.EndpointID})
+}
+
+// abortSubmit reverses the side effects of a partially-completed Submit so a
+// failed submission leaves no observable message, delivery, queue item, or
+// held idempotency key — letting the client retry freely. committed holds the
+// delivery IDs that were already saved and queued before the failure; current
+// is the delivery ID whose Save or Push just failed (saved to the store but
+// never queued, or never persisted at all). Every operation is a no-op when
+// the target is already absent, so the helper is safe to call from either
+// failure branch. All delivery deletes run before DeleteMessage because the
+// store refuses to drop a message while any delivery still references it.
+func (d *Dispatcher) abortSubmit(message model.Message, committed []string, current string) {
+	if current != "" {
+		d.queue.Remove(current)
+		d.store.Delete(current)
+	}
+	for _, id := range committed {
+		d.queue.Remove(id)
+		d.store.Delete(id)
+	}
+	d.store.DeleteMessage(message.ID)
+	if message.IdempotencyKey != "" {
+		d.dedupe.Forget(message.IdempotencyKey)
+	}
 }
 
 func (d *Dispatcher) breakerFor(endpoint model.Endpoint) *breaker.Breaker {
