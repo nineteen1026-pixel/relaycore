@@ -75,6 +75,20 @@ func (m *Memory) Save(delivery model.Delivery) error {
 	return nil
 }
 
+// reclaimMessageIfUnreferenced deletes the payload for messageID when no
+// surviving delivery references it. It must be called after a delivery is
+// removed so that message retention tracks delivery retention. A message that
+// another delivery still depends on is never deleted.
+func (m *Memory) reclaimMessageIfUnreferenced(messageID string) {
+	if messageID == "" {
+		return
+	}
+	if m.messageReferencedLocked(messageID) {
+		return
+	}
+	delete(m.messages, messageID)
+}
+
 func (m *Memory) Update(id string, mutate func(*model.Delivery) error) (model.Delivery, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -151,10 +165,18 @@ func (m *Memory) oldestTerminalLocked() int {
 	return -1
 }
 
+// deleteDeliveryAtLocked removes the delivery at index from both the
+// deliveries map and the order slice, then reclaims the message payload it
+// referenced when no other surviving delivery still depends on it. This keeps
+// message retention consistent with delivery retention so an evicted
+// delivery's payload is collected instead of leaking, while a message shared
+// with a still-live delivery is preserved.
 func (m *Memory) deleteDeliveryAtLocked(index int) {
 	id := m.order[index]
+	messageID := m.deliveries[id].MessageID
 	delete(m.deliveries, id)
 	m.order = append(m.order[:index], m.order[index+1:]...)
+	m.reclaimMessageIfUnreferenced(messageID)
 }
 
 func (m *Memory) messageReferencedLocked(messageID string) bool {
