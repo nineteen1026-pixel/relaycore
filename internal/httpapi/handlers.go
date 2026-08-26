@@ -39,10 +39,17 @@ func (a *API) endpoints(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"items": a.dispatcher.Registry().List()})
 	case http.MethodPost:
-		var endpoint model.Endpoint
-		if err := decodeJSON(r, &endpoint); err != nil {
+		var req endpointRequest
+		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
+		}
+		endpoint := req.Endpoint
+		// The signing secret is never part of the endpoint's JSON view
+		// (it is tagged json:"-"); it can only be set through the explicit
+		// request field. Absent or null leaves it empty for a new endpoint.
+		if req.Secret != nil {
+			endpoint.Secret = *req.Secret
 		}
 		if err := validate.Endpoint(endpoint); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err)
@@ -77,11 +84,12 @@ func (a *API) endpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, endpoint)
 	case http.MethodPut:
-		var endpoint model.Endpoint
-		if err := decodeJSON(r, &endpoint); err != nil {
+		var req endpointRequest
+		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		endpoint := req.Endpoint
 		if endpoint.ID != id {
 			writeError(w, http.StatusBadRequest, errors.New("endpoint id does not match path"))
 			return
@@ -89,6 +97,21 @@ func (a *API) endpoint(w http.ResponseWriter, r *http.Request) {
 		if err := validate.Endpoint(endpoint); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err)
 			return
+		}
+		existing, ok := a.dispatcher.Registry().Get(id)
+		if !ok {
+			writeError(w, http.StatusNotFound, registry.ErrNotFound)
+			return
+		}
+		// Preserve the stored signing secret unless the caller explicitly
+		// provides one. A nil secret (field absent or null) retains the
+		// existing value; a non-nil value (including the empty string)
+		// sets or clears it. This stops an unrelated field update from
+		// wiping the secret and dropping X-Relaycore-Signature.
+		if req.Secret == nil {
+			endpoint.Secret = existing.Secret
+		} else {
+			endpoint.Secret = *req.Secret
 		}
 		if err := a.dispatcher.Registry().Replace(endpoint); err != nil {
 			writeError(w, http.StatusNotFound, err)
@@ -104,6 +127,17 @@ func (a *API) endpoint(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 	}
+}
+
+// endpointRequest carries endpoint metadata plus an optional explicit
+// signing secret. The embedded Secret is tagged json:"-" so it is never
+// serialized; the outer Secret *string is the only way to touch the
+// signing key through the API. A nil pointer means "leave the stored
+// secret as-is on update" (or leave it empty on create); a non-nil pointer
+// sets or clears it.
+type endpointRequest struct {
+	model.Endpoint
+	Secret *string `json:"secret,omitempty"`
 }
 
 func (a *API) messages(w http.ResponseWriter, r *http.Request) {
