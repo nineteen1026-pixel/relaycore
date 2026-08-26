@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -47,5 +48,43 @@ func TestQueueCopiesMessages(t *testing.T) {
 	peeked, _ = q.Peek()
 	if peeked.Message.Headers["X"] != "one" {
 		t.Fatal("queue exposed internal map")
+	}
+}
+
+func TestClosedPushReturnsErrClosed(t *testing.T) {
+	q := New()
+	q.Close()
+	if err := q.Push(Item{DeliveryID: "x", ReadyAt: time.Now()}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("push on closed queue = %v, want ErrClosed", err)
+	}
+	if q.Len() != 0 {
+		t.Fatalf("closed queue accepted an item; len = %d", q.Len())
+	}
+}
+
+func TestRemoveByID(t *testing.T) {
+	q := New()
+	now := time.Now()
+	if err := q.Push(Item{DeliveryID: "x", ReadyAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Push(Item{DeliveryID: "y", ReadyAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if q.Len() != 2 {
+		t.Fatalf("len = %d, want 2", q.Len())
+	}
+	if ok := q.Remove("x"); !ok || q.Len() != 1 {
+		t.Fatalf("remove x = %v, len = %d", ok, q.Len())
+	}
+	if ok := q.Remove("x"); ok {
+		t.Fatal("removing an absent id reported success")
+	}
+	if ok := q.Remove("missing"); ok {
+		t.Fatal("removing a never-queued id reported success")
+	}
+	peeked, _ := q.Peek()
+	if peeked.DeliveryID != "y" {
+		t.Fatalf("peek = %v, want y", peeked.DeliveryID)
 	}
 }

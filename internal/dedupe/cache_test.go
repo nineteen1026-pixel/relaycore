@@ -33,3 +33,21 @@ func TestSeenExpiresAndEvicts(t *testing.T) {
 		t.Fatalf("stats = %#v", stats)
 	}
 }
+
+func TestForgetReleasesKey(t *testing.T) {
+	c := clock.NewFake(time.Time{})
+	cache := New(10, time.Minute, c)
+	if cache.Seen("k") {
+		t.Fatal("new key reported seen")
+	}
+	if !cache.Seen("k") {
+		t.Fatal("recorded key missed")
+	}
+	cache.Forget("k")
+	if cache.Len() != 0 {
+		t.Fatalf("len after forget = %d, want 0", cache.Len())
+	}
+	if cache.Seen("k") {
+		t.Fatal("forgotten key was still seen; client retry would be blocked")
+	}
+}
