@@ -56,6 +56,7 @@ func (a *API) endpoints(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
+		a.dispatcher.SyncLimits()
 		writeJSON(w, http.StatusCreated, endpoint)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
@@ -100,12 +101,14 @@ func (a *API) endpoint(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, err)
 			return
 		}
+		a.dispatcher.SyncLimits()
 		writeJSON(w, http.StatusOK, endpoint)
 	case http.MethodDelete:
 		if !a.dispatcher.Registry().Remove(id) {
 			writeError(w, http.StatusNotFound, registry.ErrNotFound)
 			return
 		}
+		a.dispatcher.SyncLimits()
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))

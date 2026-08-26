@@ -97,7 +97,27 @@ func New(options Options) (*Dispatcher, error) {
 	if options.Metrics == nil {
 		options.Metrics = metrics.New()
 	}
-	return &Dispatcher{clock: options.Clock, registry: options.Registry, store: options.Store, queue: options.Queue, dedupe: options.Dedupe, limiter: options.Limiter, client: options.Client, events: options.Events, logs: options.Logs, metrics: options.Metrics, retry: options.Retry.Normalize(), breakerCfg: options.Breaker, id: idgen.New("delivery", options.Clock), breakers: make(map[string]*breaker.Breaker), breakerIDs: make(map[string]string), parallel: options.MaxParallel}, nil
+	d := &Dispatcher{clock: options.Clock, registry: options.Registry, store: options.Store, queue: options.Queue, dedupe: options.Dedupe, limiter: options.Limiter, client: options.Client, events: options.Events, logs: options.Logs, metrics: options.Metrics, retry: options.Retry.Normalize(), breakerCfg: options.Breaker, id: idgen.New("delivery", options.Clock), breakers: make(map[string]*breaker.Breaker), breakerIDs: make(map[string]string), parallel: options.MaxParallel}
+	// Seed per-endpoint concurrency limits from the registry so the limiter
+	// enforces MaxConcurrent for each endpoint, not just the global budget.
+	d.SyncLimits()
+	return d, nil
+}
+
+// SyncLimits reconciles the limiter's per-key capacities with the registry:
+// every enabled endpoint's MaxConcurrent becomes a per-key limit, and limits
+// for endpoints that no longer exist are dropped. It must be called whenever
+// endpoints are added, replaced, or removed so the limiter never falls behind
+// the configured concurrency.
+func (d *Dispatcher) SyncLimits() {
+	desired := make(map[string]int)
+	for _, endpoint := range d.registry.List() {
+		if endpoint.MaxConcurrent < 1 {
+			continue
+		}
+		desired[endpoint.ID] = endpoint.MaxConcurrent
+	}
+	_ = d.limiter.SetKeyLimits(desired)
 }
 
 type Receipt struct {
